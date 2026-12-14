@@ -8,46 +8,54 @@ import requests
 
 app = Flask(__name__)
 
-DEFAULT_KEYWORDS = [
+KEYWORDS = [
     "mp3", "pdf", "epub", "wallpaper", "album", "remix",
     "soundtrack", "podcast", "pack", "nature", "space", "music",
     "archive", "collection", "lossless", "book", "art",
 ]
 
-DEFAULT_JUNK_KEYWORDS = [
+JUNK_KEYWORDS = [
     "yts", "yify", "rarbg", "1337x", "torrentgalaxy", "psa.", "__ia_", "_thumb",
 ]
 
-DEFAULT_TRACKERS = [
+TRACKERS = [
     "udp://tracker.opentrackr.org:1337/announce",
     "udp://open.stealth.si:80/announce",
     "udp://tracker.torrent.eu.org:451/announce",
     "udp://tracker.openbittorrent.com:6969/announce",
+    "udp://tracker.leechers-paradise.org:6969/announce",
 ]
 
 RSS_FEEDS = [
     "https://nyaa.si/?page=rss",
     "https://subsplease.org/rss/?t&r=720",
+    "https://sukebei.nyaa.si/?page=rss",
+    "https://tokyotosho.info/rss.php",
 ]
 
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Accept": "application/json,application/xml,text/xml,application/rss+xml,*/*;q=0.8",
+}
 
-def is_junk_title(title: str, junk_list: list[str]) -> bool:
+
+def is_junk(title: str) -> bool:
     low = (title or "").lower().strip()
     if not low or low.startswith("www."):
         return True
-    return any(bad in low for bad in junk_list)
+    return any(bad in low for bad in JUNK_KEYWORDS)
 
 
-def build_magnet(info_hash: str, title: str) -> str:
+def make_magnet(info_hash: str, title: str) -> str:
     ih = info_hash.strip().lower()
     dn = f"&dn={urllib.parse.quote(title)}" if title else ""
-    tr = "".join(f"&tr={urllib.parse.quote(t)}" for t in DEFAULT_TRACKERS)
+    tr = "".join(f"&tr={urllib.parse.quote(t)}" for t in TRACKERS)
     return f"magnet:?xt=urn:btih:{ih}{dn}{tr}"
 
 
-def format_size(size_bytes: int) -> str:
+def fmt_size(size_bytes: int) -> str:
     if not size_bytes or size_bytes <= 0:
-        return "غير محدد"
+        return "RSS"
     val = float(size_bytes)
     for unit in ["B", "KB", "MB", "GB"]:
         if val < 1024.0:
@@ -56,218 +64,219 @@ def format_size(size_bytes: int) -> str:
     return f"{val:.1f} TB"
 
 
-def extract_ext(title: str) -> str:
-    if "." in title:
-        candidate = title.rsplit(".", 1)[-1].lower().strip()
-        if 1 <= len(candidate) <= 6 and candidate.isalnum():
-            return candidate
-    return "pack"
+def parse_size_to_bytes(size_str: str) -> int:
+    if not size_str:
+        return 0
+    m = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*(B|KB|MB|GB|TB|KiB|MiB|GiB|TiB)", size_str, re.I)
+    if not m:
+        return 0
+    num = float(m.group(1))
+    unit = m.group(2).upper()
+    mult = {
+        "B": 1,
+        "KB": 1024,
+        "KIB": 1024,
+        "MB": 1024 ** 2,
+        "MIB": 1024 ** 2,
+        "GB": 1024 ** 3,
+        "GIB": 1024 ** 3,
+        "TB": 1024 ** 4,
+        "TIB": 1024 ** 4,
+    }.get(unit, 1)
+    return int(num * mult)
 
 
-def fetch_from_apibay(
-    keywords: list[str],
+def fetch_apibay_items(
+    sampled_keywords: list[str],
     max_bytes: float,
     min_seeders: int,
-    allowed_exts: set[str] | None,
-    junk_list: list[str],
-    seen_hashes: set[str],
+    seen: set[str],
     limit: int,
-) -> tuple[list[dict], list[str]]:
-    found: list[dict] = []
-    used_kw: list[str] = []
+) -> tuple[list[dict], list[str], int]:
+    items = []
+    used_kw = []
+    blocked_403 = 0
 
-    for kw in keywords:
-        if len(found) >= limit:
+    for kw in sampled_keywords:
+        if len(items) >= limit:
             break
         try:
             resp = requests.get(
                 "https://apibay.org/q.php",
                 params={"q": kw},
-                timeout=12,
-                headers={"User-Agent": "Mozilla/5.0 SkyGrabber-Web/2.0"},
+                timeout=10,
+                headers=HEADERS,
             )
+            if resp.status_code == 403:
+                blocked_403 += 1
+                continue
             resp.raise_for_status()
-            data = resp.json()
-            if not isinstance(data, list) or not data:
+            rows = resp.json()
+            if not isinstance(rows, list) or not rows:
                 continue
 
             used_kw.append(kw)
-            random.shuffle(data)
-
-            for row in data:
-                if not isinstance(row, dict):
+            random.shuffle(rows)
+            for r in rows:
+                if not isinstance(r, dict):
                     continue
-                ih = str(row.get("info_hash") or "").strip().lower()
-                title = str(row.get("name") or "").strip()
-                seeders = int(row.get("seeders") or 0)
-                size_bytes = int(row.get("size") or 0)
+                ih = str(r.get("info_hash") or "").strip().lower()
+                title = str(r.get("name") or "").strip()
+                seeders = int(r.get("seeders") or 0)
+                size_bytes = int(r.get("size") or 0)
 
                 if len(ih) != 40 or ih == "0" * 40 or seeders < min_seeders:
                     continue
-                if ih in seen_hashes or is_junk_title(title, junk_list):
+                if ih in seen or is_junk(title):
                     continue
                 if size_bytes > 0 and size_bytes > max_bytes:
                     continue
 
-                ext = extract_ext(title)
-                low_title = title.lower()
-                if allowed_exts and not (
-                    ext in allowed_exts
-                    or any(f".{e}" in low_title or e in low_title for e in allowed_exts)
-                ):
-                    continue
-
-                seen_hashes.add(ih)
-                found.append({
+                seen.add(ih)
+                items.append({
                     "title": title,
                     "info_hash": ih,
-                    "magnet": build_magnet(ih, title),
+                    "magnet": make_magnet(ih, title),
                     "size_bytes": size_bytes,
-                    "size_text": format_size(size_bytes),
+                    "size_text": fmt_size(size_bytes),
                     "seeders": seeders,
-                    "ext": ext,
                     "keyword": kw,
                     "source": "API",
                 })
-                if len(found) >= limit:
+                if len(items) >= limit:
                     break
         except Exception as exc:
-            app.logger.warning("API hunt error (%s): %s", kw, exc)
+            app.logger.warning("API grab error (%s): %s", kw, exc)
 
-    return found, used_kw
+    return items, used_kw, blocked_403
 
 
-def fetch_from_rss(
-    allowed_exts: set[str] | None,
-    junk_list: list[str],
-    seen_hashes: set[str],
+def fetch_rss_items(
+    sampled_keywords: list[str],
+    max_bytes: float,
+    seen: set[str],
     limit: int,
-) -> list[dict]:
-    found: list[dict] = []
+) -> tuple[list[dict], list[str]]:
+    items = []
+    matched_kws = []
     if limit <= 0:
-        return found
+        return items, matched_kws
 
     feeds = list(RSS_FEEDS)
     random.shuffle(feeds)
+    kw_low = [k.lower().strip() for k in sampled_keywords if k.strip()]
 
     for feed_url in feeds:
-        if len(found) >= limit:
+        if len(items) >= limit:
             break
         try:
-            resp = requests.get(
-                feed_url,
-                timeout=10,
-                headers={"User-Agent": "Mozilla/5.0 SkyGrabber-Web/2.0"},
-            )
+            resp = requests.get(feed_url, timeout=10, headers=HEADERS)
             resp.raise_for_status()
             root = ET.fromstring(resp.text)
-            items = root.findall(".//item")
-            random.shuffle(items)
+            entries = root.findall(".//item")
+            random.shuffle(entries)
 
-            for item in items:
-                title = (item.findtext("title") or "").strip()
-                raw_xml = ET.tostring(item, encoding="unicode")
-                m = re.search(r"urn:btih:([a-fA-F0-9]{40})", raw_xml)
+            for entry in entries:
+                title = (entry.findtext("title") or "").strip()
+                desc = (entry.findtext("description") or "").strip()
+                raw_xml = ET.tostring(entry, encoding="unicode")
+
+                m = re.search(r"urn:btih:([a-fA-F0-9]{40})", raw_xml, re.I)
                 if not m:
                     continue
 
                 ih = m.group(1).lower()
-                if ih in seen_hashes or is_junk_title(title, junk_list):
+                if len(ih) != 40 or ih == "0" * 40:
+                    continue
+                if ih in seen or is_junk(title):
                     continue
 
-                ext = extract_ext(title)
-                low_title = title.lower()
-                if allowed_exts and not (
-                    ext in allowed_exts
-                    or any(f".{e}" in low_title or e in low_title for e in allowed_exts)
-                ):
+                sz_bytes = parse_size_to_bytes(desc + " " + title)
+                if sz_bytes > 0 and sz_bytes > max_bytes:
                     continue
 
-                seen_hashes.add(ih)
-                found.append({
+                low_t = title.lower()
+                hit_kw = next((k for k in kw_low if k in low_t), None)
+                if hit_kw and hit_kw not in matched_kws:
+                    matched_kws.append(hit_kw)
+
+                seen.add(ih)
+                items.append({
                     "title": title,
                     "info_hash": ih,
-                    "magnet": build_magnet(ih, title),
-                    "size_bytes": 0,
-                    "size_text": "RSS",
+                    "magnet": make_magnet(ih, title),
+                    "size_bytes": sz_bytes,
+                    "size_text": fmt_size(sz_bytes),
                     "seeders": 10,
-                    "ext": ext,
-                    "keyword": "rss",
+                    "keyword": hit_kw or "rss",
                     "source": "RSS",
                 })
-                if len(found) >= limit:
+                if len(items) >= limit:
                     break
         except Exception as exc:
-            app.logger.warning("RSS hunt error (%s): %s", feed_url, exc)
+            app.logger.warning("RSS grab error (%s): %s", feed_url, exc)
 
-    return found
-
-
-@app.route("/")
-def index():
-    return render_template("index.html")
+    return items, matched_kws
 
 
-@app.route("/api/hunt", methods=["POST"])
-def api_hunt():
-    payload = request.get_json(silent=True) or {}
-
-    max_size_mb = float(payload.get("max_size_mb") or 250)
-    min_seeders = int(payload.get("min_seeders") or 5)
-    limit = max(1, min(40, int(payload.get("limit") or 15)))
-    use_rss = bool(payload.get("use_rss", True))
-
-    raw_exts = str(payload.get("exts") or "").strip().lower()
-    allowed_exts = (
-        {e.strip().lstrip(".") for e in raw_exts.split(",") if e.strip()}
-        if raw_exts
-        else None
-    )
-
-    raw_keywords = str(payload.get("keywords") or "").strip()
-    if raw_keywords:
-        pool = [k.strip() for k in raw_keywords.split(",") if k.strip()]
-    else:
-        pool = list(DEFAULT_KEYWORDS)
-
-    sampled_kw = random.sample(pool, k=min(4, len(pool))) if pool else ["music"]
-
-    raw_junk = str(payload.get("junk_keywords") or "").strip().lower()
-    extra_junk = [j.strip() for j in raw_junk.split(",") if j.strip()]
-    junk_list = list(set(DEFAULT_JUNK_KEYWORDS + extra_junk))
-
-    exclude_hashes = {
-        str(h).strip().lower()
-        for h in (payload.get("seen_hashes") or [])
-        if isinstance(h, str)
-    }
-
+def grab_torrents(max_size_mb: float = 150.0, min_seeders: int = 5, limit: int = 15):
     max_bytes = max(1.0, max_size_mb) * 1024 * 1024
-    items, used_kw = fetch_from_apibay(
-        keywords=sampled_kw,
+    sampled_kw = random.sample(KEYWORDS, k=min(4, len(KEYWORDS)))
+    seen = set()
+
+    api_items, used_kw, blocked_403 = fetch_apibay_items(
+        sampled_keywords=sampled_kw,
         max_bytes=max_bytes,
         min_seeders=min_seeders,
-        allowed_exts=allowed_exts,
-        junk_list=junk_list,
-        seen_hashes=exclude_hashes,
+        seen=seen,
         limit=limit,
     )
 
-    if use_rss and len(items) < limit:
-        rss_items = fetch_from_rss(
-            allowed_exts=allowed_exts,
-            junk_list=junk_list,
-            seen_hashes=exclude_hashes,
+    items = list(api_items)
+    rss_kws = []
+
+    if len(items) < limit:
+        rss_items, rss_kws = fetch_rss_items(
+            sampled_keywords=sampled_kw,
+            max_bytes=max_bytes,
+            seen=seen,
             limit=limit - len(items),
         )
         items.extend(rss_items)
 
     random.shuffle(items)
+    all_kw = list(dict.fromkeys(used_kw + rss_kws))
+    kw_label = ", ".join(all_kw) if all_kw else ", ".join(sampled_kw)
 
+    note = ""
+    if blocked_403 > 0 and not api_items:
+        note = "apibay.org حجب خادم الاستضافة (403)، وتم الاعتماد على خلاصات BitTorrent RSS"
+
+    return kw_label, items, note
+
+
+@app.route("/")
+def home():
+    return render_template("index.html")
+
+
+@app.route("/api/grab", methods=["POST"])
+def api_grab():
+    data = request.get_json(silent=True) or {}
+    max_size_mb = float(data.get("max_size_mb") or 150)
+    min_seeders = int(data.get("min_seeders") or 5)
+    limit = max(1, min(30, int(data.get("limit") or 15)))
+
+    kw, items, note = grab_torrents(
+        max_size_mb=max_size_mb,
+        min_seeders=min_seeders,
+        limit=limit,
+    )
     return jsonify({
         "ok": True,
+        "keyword": kw,
         "count": len(items),
-        "keywords": ", ".join(used_kw) if used_kw else "RSS",
+        "note": note,
         "items": items,
     })
 
