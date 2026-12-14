@@ -52,62 +52,72 @@ def hunt_random_items(
     min_seeders: int = 5,
     allowed_exts: set[str] | None = None,
     limit: int = 15,
-) -> list[dict]:
+) -> tuple[list[dict], str]:
     max_bytes = max(1.0, max_size_mb) * 1024 * 1024
-    kw = random.choice(DEFAULT_KEYWORDS)
+    sampled_keywords = random.sample(
+        DEFAULT_KEYWORDS, k=min(3, len(DEFAULT_KEYWORDS))
+    )
     results: list[dict] = []
     seen_hashes: set[str] = set()
+    used_keywords: list[str] = []
 
-    try:
-        resp = requests.get(
-            "https://apibay.org/q.php",
-            params={"q": kw},
-            timeout=12,
-            headers={"User-Agent": "SkyGrabber-Web/1.0"},
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        if not isinstance(data, list):
-            return []
-
-        random.shuffle(data)
-        for row in data:
-            if not isinstance(row, dict):
-                continue
-            ih = str(row.get("info_hash") or "").strip().lower()
-            title = str(row.get("name") or "").strip()
-            seeders = int(row.get("seeders") or 0)
-            size_bytes = int(row.get("size") or 0)
-
-            if len(ih) != 40 or ih == "0" * 40 or seeders < min_seeders:
-                continue
-            if ih in seen_hashes or is_junk_title(title):
-                continue
-            if size_bytes > max_bytes:
+    for kw in sampled_keywords:
+        try:
+            resp = requests.get(
+                "https://apibay.org/q.php",
+                params={"q": kw},
+                timeout=12,
+                headers={"User-Agent": "Mozilla/5.0 SkyGrabber-Web/1.0"},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            if not isinstance(data, list) or not data:
                 continue
 
-            ext = title.rsplit(".", 1)[-1].lower() if "." in title else "pack"
-            if allowed_exts and ext not in allowed_exts:
-                continue
+            used_keywords.append(kw)
+            random.shuffle(data)
 
-            seen_hashes.add(ih)
-            results.append({
-                "title": title,
-                "info_hash": ih,
-                "magnet": build_magnet(ih, title),
-                "size_bytes": size_bytes,
-                "size_text": format_size(size_bytes),
-                "seeders": seeders,
-                "ext": ext,
-                "keyword": kw,
-            })
+            for row in data:
+                if not isinstance(row, dict):
+                    continue
+                ih = str(row.get("info_hash") or "").strip().lower()
+                title = str(row.get("name") or "").strip()
+                seeders = int(row.get("seeders") or 0)
+                size_bytes = int(row.get("size") or 0)
 
-            if len(results) >= limit:
-                break
-    except Exception as exc:
-        app.logger.warning("Hunt error: %s", exc)
+                if len(ih) != 40 or ih == "0" * 40 or seeders < min_seeders:
+                    continue
+                if ih in seen_hashes or is_junk_title(title):
+                    continue
+                if size_bytes > 0 and size_bytes > max_bytes:
+                    continue
 
-    return results
+                ext = title.rsplit(".", 1)[-1].lower() if "." in title else "pack"
+                low_title = title.lower()
+                if allowed_exts and not (
+                    ext in allowed_exts
+                    or any(f".{e}" in low_title or e in low_title for e in allowed_exts)
+                ):
+                    continue
+
+                seen_hashes.add(ih)
+                results.append({
+                    "title": title,
+                    "info_hash": ih,
+                    "magnet": build_magnet(ih, title),
+                    "size_bytes": size_bytes,
+                    "size_text": format_size(size_bytes),
+                    "seeders": seeders,
+                    "ext": ext,
+                    "keyword": kw,
+                })
+
+                if len(results) >= limit:
+                    return results, ", ".join(used_keywords)
+        except Exception as exc:
+            app.logger.warning("Hunt error for '%s': %s", kw, exc)
+
+    return results, ", ".join(used_keywords)
 
 
 @app.route("/")
@@ -129,13 +139,18 @@ def api_hunt():
         else None
     )
 
-    items = hunt_random_items(
+    items, used_kw = hunt_random_items(
         max_size_mb=max_size_mb,
         min_seeders=min_seeders,
         allowed_exts=allowed_exts,
         limit=limit,
     )
-    return jsonify({"ok": True, "count": len(items), "items": items})
+    return jsonify({
+        "ok": True,
+        "count": len(items),
+        "keywords": used_kw,
+        "items": items,
+    })
 
 
 @app.route("/health")
