@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SkyGrabber Web</title>
+  <style>
+    :root {
+      --bg: #0b1220;
+      --panel: #111c33;
+      --card: #162442;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --text: #eff6ff;
+      --muted: #93c5fd;
+      --border: #243b6b;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px;
+    }
+    .container { max-width: 980px; margin: 0 auto; }
+    .header {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 22px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 18px;
+    }
+    .header h1 { margin: 0; font-size: 22px; color: #60a5fa; }
+    .badge {
+      background: rgba(37, 99, 235, 0.2);
+      border: 1px solid #3b82f6;
+      color: #bfdbfe;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+    }
+    .controls {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+    input {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+    }
+    .actions {
+      grid-column: 1 / -1;
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    button {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      padding: 11px 18px;
+      border-radius: 10px;
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 14px;
+    }
+    button:hover { background: var(--accent-hover); }
+    button.secondary { background: #1e3a8a; }
+    .status { font-size: 13px; color: var(--muted); margin-right: auto; }
+    .list { display: flex; flex-direction: column; gap: 10px; }
+    .item {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    .item-title { font-weight: 600; font-size: 14px; margin-bottom: 4px; word-break: break-word; }
+    .item-meta { font-size: 12px; color: var(--muted); }
+    .item-actions { display: flex; gap: 8px; flex-shrink: 0; }
+    .small-btn { padding: 8px 12px; font-size: 12px; border-radius: 8px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <h1>SkyGrabber • واجهة الويب</h1>
+      <span class="badge">Render Ready</span>
+    </div>
+
+    <div class="controls">
+      <div>
+        <label>الحد الأقصى للحجم (MB)</label>
+        <input id="maxSizeMb" type="number" value="150" min="1" />
+      </div>
+      <div>
+        <label>الحد الأدنى للـ Seeders</label>
+        <input id="minSeeders" type="number" value="5" min="1" />
+      </div>
+      <div>
+        <label>صيغ مسموحة (اختياري، مفصولة بفاصلة)</label>
+        <input id="exts" type="text" placeholder="mp3, pdf, epub" />
+      </div>
+      <div>
+        <label>عدد النتائج لكل جولة</label>
+        <input id="limit" type="number" value="15" min="1" max="30" />
+      </div>
+
+      <div class="actions">
+        <button id="huntBtn" onclick="runHunt()">صيد عشوائي الآن</button>
+        <button class="secondary" onclick="exportAllMagnets()">تصدير كل الروابط (.txt)</button>
+        <span id="statusText" class="status">جاهز للصيد العشوائي</span>
+      </div>
+    </div>
+
+    <div id="resultsList" class="list"></div>
+  </div>
+
+  <script>
+    let latestItems = [];
+
+    async function runHunt() {
+      const btn = document.getElementById('huntBtn');
+      const status = document.getElementById('statusText');
+      btn.disabled = true;
+      status.textContent = 'جاري الاقتناص وتطبيق الفلاتر...';
+
+      try {
+        const res = await fetch('/api/hunt', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            max_size_mb: Number(document.getElementById('maxSizeMb').value || 150),
+            min_seeders: Number(document.getElementById('minSeeders').value || 5),
+            exts: document.getElementById('exts').value || '',
+            limit: Number(document.getElementById('limit').value || 15),
+          }),
+        });
+        const data = await res.json();
+        latestItems = Array.isArray(data.items) ? data.items : [];
+        renderItems(latestItems);
+        status.textContent = `تم التقاط ${latestItems.length} عنصر (${latestItems[0]?.keyword || ''})`;
+      } catch (err) {
+        status.textContent = 'حدث خطأ أثناء الاتصال بالخادم';
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function renderItems(items) {
+      const box = document.getElementById('resultsList');
+      if (!items.length) {
+        box.innerHTML = '<div class="item"><div class="item-meta">لا توجد نتائج مطابقة للفلاتر في هذه الجولة، جرّب ضغطة أخرى.</div></div>';
+        return;
+      }
+
+      box.innerHTML = items.map((it, idx) => `
+        <div class="item">
+          <div>
+            <div class="item-title">${escapeHtml(it.title)}</div>
+            <div class="item-meta">${it.size_text} • .${escapeHtml(it.ext)} • Seeders: ${it.seeders}</div>
+          </div>
+          <div class="item-actions">
+            <button class="small-btn" onclick="copyMagnet(${idx})">نسخ Magnet</button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    async function copyMagnet(idx) {
+      const item = latestItems[idx];
+      if (!item) return;
+      await navigator.clipboard.writeText(item.magnet);
+      document.getElementById('statusText').textContent = `تم نسخ رابط: ${item.title}`;
+    }
+
+    function exportAllMagnets() {
+      if (!latestItems.length) {
+        document.getElementById('statusText').textContent = 'لا توجد روابط لتصديرها بعد';
+        return;
+      }
+      const content = latestItems.map((i) => i.magnet).join('\n');
+      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'skygrabber_magnets.txt';
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function escapeHtml(str) {
+      return String(str).replace(/[&<>"']/g, (m) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[m]));
+    }
+  </script>
+</body>
+</html>
